@@ -22,7 +22,7 @@
                     <style>
                         @font-face {
                             font-family: 'Roboto';
-                            src: url('/web/static/lib/roboto/fonts/Roboto-Regular.ttf') format('truetype');
+                            src: url('/web/static/fonts/google/Roboto/Roboto-Regular.ttf') format('truetype');
                             font-weight: normal;
                             font-style: normal;
                         }
@@ -128,6 +128,7 @@
                             font-weight: bold;
                             color: #555;
                             font-size: 18px;
+                            white-space: nowrap;
                         }
                          .group-box-modern {
                             border: 1px solid #e0e0e0;

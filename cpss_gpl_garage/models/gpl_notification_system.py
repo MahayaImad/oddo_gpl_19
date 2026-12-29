@@ -253,7 +253,7 @@ class GplNotificationSystem(models.Model):
             if not managers:
                 # Fallback : utiliser les utilisateurs admin ou avec droits sur véhicules
                 admin_users = self.env['res.users'].search([
-                    ('groups_id', 'in', self.env.ref('base.group_system').id)
+                    ('all_group_ids', 'in', self.env.ref('base.group_system').id)
                 ])
                 managers = self.env['hr.employee'].search([
                     ('user_id', 'in', admin_users.ids),

@@ -154,21 +154,13 @@
                         sum_field="id"/>
 
                 <templates>
+                <t t-name="menu">
+                    <a role="menuitem" type="open" class="dropdown-item">Modifier</a>
+                    <a role="menuitem" type="delete" class="dropdown-item">Supprimer</a>
+                </t>
                 <t t-name="card">
                     <div t-attf-class="oe_kanban_global_click oe_kanban_card"
                          t-attf-style="border-left: 5px solid #6c757d;">
-                         <!-- Top menu positioned absolutely at the right -->
-                        <div class="o_dropdown_kanban dropdown position-absolute top-0 end-0">
-                            <a class="dropdown-toggle o-no-caret btn" role="button" data-bs-toggle="dropdown" data-bs-display="static" href="#" aria-label="Menu déroulant" title="Menu déroulant">
-                                <span class="fa fa-ellipsis-v"/>
-                            </a>
-                            <div class="dropdown-menu dropdown-menu-end" role="menu">
-                                <a role="menuitem" type="edit" class="dropdown-item">Modifier</a>
-                                <a role="menuitem" type="delete" class="dropdown-item">Supprimer</a>
-                                <div role="separator" class="dropdown-divider"/>
-                            </div>
-                        </div>
-
                         <!-- Card Body with Better Layout -->
                         <div class="oe_kanban_content p-2">
                              <!-- Vehicle Brand Icon and Info -->

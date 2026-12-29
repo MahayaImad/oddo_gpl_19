@@ -258,21 +258,21 @@
                             <hr/>
                         </div>
 
-                        <t t-if="context.get('dashboard_filters')">
+                        <t t-if="env.context.get('dashboard_filters')">
                             <div style="background-color: #f8f9fa; padding: 10px; margin: 15px 0; border-left: 4px solid #007bff;">
                                 <h5 style="margin: 0 0 10px 0;">Filtres appliqués :</h5>
                                 <div style="font-size: 12px;">
-                                    <t t-if="context['dashboard_filters'].get('fabricants')">
-                                        <strong>Fabricants :</strong> <span t-esc="', '.join(context['dashboard_filters']['fabricants'])"/><br/>
+                                    <t t-if="env.context['dashboard_filters'].get('fabricants')">
+                                        <strong>Fabricants :</strong> <span t-esc="', '.join(env.context['dashboard_filters']['fabricants'])"/><br/>
                                     </t>
-                                    <t t-if="context['dashboard_filters'].get('state')">
-                                        <strong>État :</strong> <span t-esc="context['dashboard_filters']['state']"/><br/>
+                                    <t t-if="env.context['dashboard_filters'].get('state')">
+                                        <strong>État :</strong> <span t-esc="env.context['dashboard_filters']['state']"/><br/>
                                     </t>
-                                    <t t-if="context['dashboard_filters'].get('date_from')">
+                                    <t t-if="env.context['dashboard_filters'].get('date_from')">
                                         <strong>Période :</strong>
-                                        du <span t-esc="context['dashboard_filters']['date_from']"/>
-                                        <t t-if="context['dashboard_filters'].get('date_to')">
-                                            au <span t-esc="context['dashboard_filters']['date_to']"/>
+                                        du <span t-esc="env.context['dashboard_filters']['date_from']"/>
+                                        <t t-if="env.context['dashboard_filters'].get('date_to')">
+                                            au <span t-esc="env.context['dashboard_filters']['date_to']"/>
                                         </t>
                                         <br/>
                                     </t>

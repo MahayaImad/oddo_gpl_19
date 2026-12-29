@@ -77,7 +77,8 @@ class GplVehicle(models.Model):
     )
 
     # === STATUT ET WORKFLOW ===
-    status_id = fields.Many2one('gpl.vehicle.status', 'Statut', default=lambda self: self._get_default_status())
+    status_id = fields.Many2one('gpl.vehicle.status', 'Statut', default=lambda self: self._get_default_status(),
+                                group_expand='_read_group_status_ids')
     status_name = fields.Char(
         'Nom du statut',
         related='status_id.name',
@@ -260,6 +261,11 @@ class GplVehicle(models.Model):
             "domain": domain,
         }
 
+    @api.model
+    def _read_group_status_ids(self, statuses, domain):
+        """Affiche toutes les colonnes de statut (même vides) dans le kanban"""
+        return statuses.search([])
+
     def _get_default_status(self):
         """Statut par défaut"""
         return self.env.ref('cpss_gpl_garage.vehicle_status_nouveau', raise_if_not_found=False)
@@ -351,50 +357,6 @@ class GplVehicle(models.Model):
                 if existing:
                     raise ValidationError(_("Cette plaque d'immatriculation existe déjà!"))
 
-    @api.model
-    def read_group(self, domain, fields, groupby, offset=0, limit=None, orderby=False, lazy=True):
-        """Override pour forcer l'affichage de toutes les colonnes de statuts dans kanban"""
-        result = super().read_group(domain, fields, groupby, offset, limit, orderby, lazy)
-
-        # Si groupé par status_id
-        if groupby and len(groupby) > 0 and 'status_id' in groupby[0]:
-            # Récupérer tous les statuts actifs
-            all_statuses = self.env['gpl.vehicle.status'].search([('active', '=', True)], order='sequence, name')
-
-            # Extraire les IDs de statut déjà présents dans les résultats
-            existing_status_ids = []
-            for group in result:
-                if group.get('status_id') and isinstance(group['status_id'], (list, tuple)):
-                    existing_status_ids.append(group['status_id'][0])
-
-            # Ajouter les statuts manquants avec un count de 0
-            for status in all_statuses:
-                if status.id not in existing_status_ids:
-                    # Créer un groupe vide pour ce statut
-                    empty_group = {
-                        'status_id': (status.id, status.name),
-                        'status_id_count': 0,
-                        '__domain': [('status_id', '=', status.id)] + domain,
-                    }
-
-                    # Ajouter les autres champs nécessaires selon le groupby
-                    for field in fields:
-                        if field not in empty_group and field != 'status_id':
-                            empty_group[field] = 0 if 'count' in field else False
-
-                    result.append(empty_group)
-
-            # Trier les résultats par séquence des statuts
-            def sort_key(group):
-                if group.get('status_id') and isinstance(group['status_id'], (list, tuple)):
-                    status_id = group['status_id'][0]
-                    status = self.env['gpl.vehicle.status'].browse(status_id)
-                    return (status.sequence, status.name)
-                return (999, '')
-
-            result.sort(key=sort_key)
-
-        return result
 
 class GplVehicleStatus(models.Model):
     _name = 'gpl.vehicle.status'

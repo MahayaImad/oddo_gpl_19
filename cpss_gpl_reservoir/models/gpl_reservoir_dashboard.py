@@ -90,6 +90,10 @@ class GplReservoirDashboard(models.TransientModel):
         compute='_compute_chart_data'
     )
 
+    def _compute_display_name(self):
+        for record in self:
+            record.display_name = _('Tableau de bord des réservoirs')
+
     @api.depends('date_from', 'date_to', 'fabricant_ids', 'state_filter')
     def _compute_statistics(self):
         """Calcule les statistiques des réservoirs"""

@@ -94,7 +94,7 @@ class GplAutoDocumentMixin(models.AbstractModel):
                 #'lot_id': line.lot_id.id,
                 'product_uom_qty': line.quantity,
                 'price_unit': line.price_unit,
-                'product_uom': line.product_id.uom_id.id,
+                'product_uom_id': line.product_id.uom_id.id,
             }
             lines.append((0, 0, line_vals))
         return lines
@@ -196,10 +196,19 @@ class GplAutoDocumentMixin(models.AbstractModel):
                     continue
 
         # Valider le picking
-        if hasattr(picking, 'button_validate'):
-            picking.button_validate()
-        else:
-            picking.action_done()
+        self._validate_picking(picking)
+
+    def _validate_picking(self, picking):
+        """Valide le picking sans rester bloqué sur l'assistant SMS.
+
+        Tant que la société n'a pas répondu à l'avertissement de stock_sms,
+        button_validate() renvoie l'assistant « confirm.stock.sms » au lieu de
+        valider : personne ne peut y répondre dans un traitement automatique.
+        On saute alors l'assistant (et l'envoi du SMS, non encore approuvé).
+        """
+        if not picking.company_id.has_received_warning_stock_sms:
+            picking = picking.with_context(skip_sms=True)
+        return picking.button_validate()
 
     def _force_picking_validation(self, picking):
         """Force la validation d'un picking en créant les move_lines avec lots"""
@@ -301,10 +310,7 @@ class GplAutoDocumentMixin(models.AbstractModel):
 
 
         # Valider le picking
-        if hasattr(picking, 'button_validate'):
-            picking.button_validate()
-        else:
-            picking.action_done()
+        self._validate_picking(picking)
 
     def _process_automatic_invoice(self):
         """Traite automatiquement la facturation"""

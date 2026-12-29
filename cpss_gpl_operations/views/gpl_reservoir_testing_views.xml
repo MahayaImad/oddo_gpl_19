@@ -336,23 +336,15 @@
                              colors='{"draft": "muted", "planned": "info", "in_progress": "warning", "done": "success", "cancel": "danger"}'/>
 
                 <templates>
+                    <t t-name="menu">
+                        <a role="menuitem" type="open" class="dropdown-item">Modifier</a>
+                        <a role="menuitem" type="delete" class="dropdown-item">Supprimer</a>
+                    </t>
                     <t t-name="card">
                         <div t-attf-class="oe_kanban_global_click oe_kanban_card"
                              t-attf-style="border-left: 5px solid #{
                                 record.result.raw_value == 'pass' ? '#28a745' :
                                 record.result.raw_value == 'fail' ? '#dc3545' : '#ffc107'};">
-
-                            <!-- Menu dropdown -->
-                            <div class="o_dropdown_kanban dropdown position-absolute top-0 end-0">
-                                <a class="dropdown-toggle o-no-caret btn" role="button" data-bs-toggle="dropdown"
-                                   href="#" title="Menu">
-                                    <span class="fa fa-ellipsis-v"/>
-                                </a>
-                                <div class="dropdown-menu dropdown-menu-end" role="menu">
-                                    <a role="menuitem" type="edit" class="dropdown-item">Modifier</a>
-                                    <a role="menuitem" type="delete" class="dropdown-item">Supprimer</a>
-                                </div>
-                            </div>
 
                             <!-- Card Body -->
                             <div class="oe_kanban_content p-2">
