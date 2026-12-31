@@ -17,6 +17,8 @@
     <template id="report_gpl_custom_invoice">
         <t t-call="web.basic_layout">
             <t t-foreach="docs" t-as="o">
+                <t t-set="data" t-value="o._get_gpl_invoice_data()"/>
+                <t t-set="fmt" t-value="o._format_gpl_amount"/>
    <style>
     body {
         font-family: Arial, sans-serif;
@@ -76,7 +78,7 @@
                 <div class="page">
 
 
-                    <h2>FACTURE N° <span t-if="o.name != '/'" t-field="o.name"/> du <span class ="gris" t-field="o.date_start" /> </h2>
+                    <h2>FACTURE N° <span t-out="data['number']"/> du <span class="gris" t-out="data['date'].strftime('%d/%m/%Y')"/></h2>
 
     <div class="section">
         <h4>Installateur :</h4>
@@ -85,7 +87,7 @@
                 <td>Raison Sociale / Nom :</td>
                 <td class ="gris-small"><span t-esc="env.company.name" /></td>
                 <td>N° RC :</td>
-                <td class ="gris-small">40/01-2422403A07</td>
+                <td class ="gris-small"><span t-out="env.company.company_registry or '[............]'"/></td>
             </tr>
             <tr>
                 <td>Adresse :</td>
@@ -97,7 +99,7 @@
                 <td>Tél :</td>
                 <td class ="gris-small"><span t-esc="env.company.partner_id.phone" /></td>
                 <td>NIF :</td>
-                <td class ="gris-small">[............]</td>
+                <td class ="gris-small"><span t-out="env.company.vat or '[............]'"/></td>
             </tr>
             <tr>
                 <td>Fax :</td>
@@ -143,38 +145,38 @@
                 </tr>
             </thead>
             <tbody class="facture">
-                <tr>
-                    <td>Fourniture et installation Kitinjection sequentielle Torique 012506764</td>
-                    <td>1</td>
-                    <td>64 220.18</td>
-                    <td>64 220.18</td>
+                <tr t-foreach="data['lines']" t-as="line">
+                    <td t-out="line['name']"/>
+                    <td t-out="'%g' % line['quantity']"/>
+                    <td t-out="fmt(line['price_unit'])"/>
+                    <td t-out="fmt(line['subtotal'])"/>
                 </tr>
                 <tr>
                     <td colspan="3" class="total">Total HT</td>
-                    <td>64 220.18</td>
+                    <td t-out="fmt(data['untaxed'])"/>
                 </tr>
-                <tr>
-                    <td colspan="3" class="total">TVA (9%)</td>
-                    <td>5 779.82</td>
+                <tr t-foreach="data['taxes']" t-as="tax">
+                    <td colspan="3" class="total" t-out="tax['name']"/>
+                    <td t-out="fmt(tax['amount'])"/>
                 </tr>
                 <tr>
                     <td colspan="3" class="total">Total TTC</td>
-                    <td>70 000.00</td>
+                    <td t-out="fmt(data['total'])"/>
                 </tr>
-                <tr>
-                    <td colspan="3">(*) Avance de l'aide à la conversion au GPLc - PNME 2024</td>
-                    <td>-21 000.00</td>
+                <tr t-if="data['aid']">
+                    <td colspan="3">(*) Avance de l'aide à la conversion au GPLc - <t t-out="data['program']"/></td>
+                    <td>-<t t-out="fmt(data['aid'])"/></td>
                 </tr>
                 <tr>
                     <td colspan="3" class="total">Total facture (DA)</td>
-                    <td><strong>49 000.00</strong></td>
+                    <td><strong t-out="fmt(data['due'])"/></td>
                 </tr>
             </tbody>
         </table>
     </div>
 
-    <div class="note">
-        (*) Opération réalisée dans le cadre du <strong>Programme National de Maîtrise de l'Energie (PNME) 2024</strong>. Le propriétaire du véhicule converti au GPLc bénéficie d’une aide de l’État à la fourniture et installation d’un Kit GPLc.
+    <div class="note" t-if="data['aid']">
+        (*) Opération réalisée dans le cadre du <strong>Programme National de Maîtrise de l'Energie (<t t-out="data['program']"/>)</strong>. Le propriétaire du véhicule converti au GPLc bénéficie d’une aide de l’État à la fourniture et installation d’un Kit GPLc.
     </div>
 
                 </div>

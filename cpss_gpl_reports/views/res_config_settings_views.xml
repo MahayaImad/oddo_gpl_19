@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form_gpl_reports" model="ir.ui.view">
+        <field name="name">res.config.settings.form.inherit.gpl.reports</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="cpss_gpl_base.res_config_settings_view_form_gpl"/>
+        <field name="arch" type="xml">
+            <xpath expr="//app[@name='cpss_gpl_base']" position="inside">
+                <block title="Facture GPL" name="gpl_invoice">
+                    <setting id="gpl_pnme_amount">
+                        <field name="gpl_pnme_amount"/>
+                        <div class="text-muted">
+                            Aide de l'État déduite sur la facture GPL imprimée. Mettez 0 pour ne plus la proposer.
+                        </div>
+                    </setting>
+                    <setting id="gpl_pnme_program">
+                        <field name="gpl_pnme_program"/>
+                        <div class="text-muted">
+                            Libellé du programme imprimé sur la facture (par exemple PNME 2024).
+                        </div>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+</odoo>

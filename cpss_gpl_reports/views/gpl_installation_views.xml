@@ -22,6 +22,10 @@
                         invisible="state != 'done'"/>
             </xpath>
 
+            <xpath expr="//field[@name='total_amount_ttc']" position="after">
+                <field name="pnme_aid_amount"/>
+            </xpath>
+
         </field>
     </record>
 

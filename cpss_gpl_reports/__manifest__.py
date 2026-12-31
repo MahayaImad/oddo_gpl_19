@@ -66,6 +66,7 @@
         # === Modifications des vues ===
         'views/gpl_installation_views.xml',
         'views/gpl_inspection_views.xml',
+        'views/res_config_settings_views.xml',
 
         # === RAPPORTS ===
         # Templates de base
