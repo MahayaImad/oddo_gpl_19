@@ -1,5 +1,6 @@
 from odoo import models, fields, api, _
 from odoo.exceptions import UserError, ValidationError
+from odoo.tools import format_datetime
 from datetime import datetime, timedelta
 
 
@@ -313,10 +314,7 @@ class GplAppointment(models.Model):
             'res_model': 'gpl.appointment.reschedule.wizard',
             'view_mode': 'form',
             'target': 'new',
-            'context': {
-                'default_appointment_id': self.id,
-                'default_current_date': self.appointment_date,
-            }
+            'context': {'default_appointment_id': self.id}
         }
 
     def action_view_operation(self):
@@ -334,10 +332,59 @@ class GplAppointment(models.Model):
             'target': 'current',
         }
 
+    def _get_linked_operation(self):
+        """Opération liée au rendez-vous (vide s'il n'y en a pas ou plus)"""
+        self.ensure_one()
+        if not self.operation_type or not self.operation_id or self.operation_type not in self.env:
+            return None
+        return self.env[self.operation_type].browse(self.operation_id).exists()
+
+    def _start_linked_operation(self, operation):
+        """Démarre l'opération préparée, comme pour une opération créée au démarrage"""
+        if operation.state not in ('draft', 'planned'):
+            return
+        if operation._name == 'gpl.service.installation':
+            operation.action_start()
+        elif operation._name == 'gpl.repair.order':
+            operation.action_start_repair()
+
+    def _apply_cancellation(self, reason):
+        """Annule le rendez-vous et l'opération préparée si elle n'a pas démarré"""
+        self.ensure_one()
+        if self.state in ('completed', 'cancelled'):
+            raise UserError(_("Ce rendez-vous est déjà terminé ou annulé."))
+        operation = self._get_linked_operation()
+        if operation and operation.state in ('draft', 'planned'):
+            operation.action_cancel()
+        self.write({'state': 'cancelled', 'cancellation_reason': reason})
+        self.message_post(body=_("Rendez-vous annulé. Raison : %s", reason))
+
+    def _apply_reschedule(self, new_date, reason=False):
+        """Déplace le rendez-vous, qui redevient à confirmer"""
+        self.ensure_one()
+        if self.state in ('completed', 'cancelled', 'no_show'):
+            raise UserError(_("Ce rendez-vous est clos, il ne peut pas être reprogrammé."))
+        old_date = self.appointment_date
+        self.write({'appointment_date': new_date, 'state': 'scheduled'})
+        operation = self._get_linked_operation()
+        if operation and operation.state in ('draft', 'planned'):
+            operation.write({'date_planned': new_date, 'date_start': new_date})
+        body = _("Rendez-vous déplacé du %(old)s au %(new)s",
+                 old=format_datetime(self.env, old_date), new=format_datetime(self.env, new_date))
+        if reason:
+            body += _(". Raison : %s", reason)
+        self.message_post(body=body)
+
     # === OPERATION CREATION ===
     def _create_operation_document(self):
         """Crée le document d'opération selon le type de service"""
         self.ensure_one()
+
+        # L'assistant de rendez-vous a pu créer l'opération à l'avance
+        operation = self._get_linked_operation()
+        if operation and operation.state != 'cancel':
+            self._start_linked_operation(operation)
+            return self.action_view_operation()
 
         service_type = self.service_type
 

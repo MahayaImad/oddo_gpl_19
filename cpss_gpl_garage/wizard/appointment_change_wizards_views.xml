@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_gpl_appointment_cancel_wizard_form" model="ir.ui.view">
+        <field name="name">gpl.appointment.cancel.wizard.form</field>
+        <field name="model">gpl.appointment.cancel.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Annuler le rendez-vous">
+                <group>
+                    <field name="appointment_id"/>
+                    <field name="reason" placeholder="Client indisponible, pièce manquante..."/>
+                </group>
+                <footer>
+                    <button name="action_validate" string="Annuler le rendez-vous" type="object" class="btn-danger"/>
+                    <button string="Retour" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_gpl_appointment_reschedule_wizard_form" model="ir.ui.view">
+        <field name="name">gpl.appointment.reschedule.wizard.form</field>
+        <field name="model">gpl.appointment.reschedule.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Reprogrammer le rendez-vous">
+                <group>
+                    <field name="appointment_id"/>
+                    <field name="current_date"/>
+                    <field name="new_date"/>
+                    <field name="reason"/>
+                </group>
+                <footer>
+                    <button name="action_validate" string="Reprogrammer" type="object" class="btn-primary"/>
+                    <button string="Retour" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+</odoo>

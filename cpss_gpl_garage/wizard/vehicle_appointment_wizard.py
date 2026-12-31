@@ -1,5 +1,6 @@
 from odoo import models, fields, api, _
 from odoo.exceptions import UserError
+from datetime import timedelta
 
 
 class VehicleAppointmentWizard(models.TransientModel):
@@ -103,7 +104,7 @@ class VehicleAppointmentWizard(models.TransientModel):
             ('vehicle_id', '!=', self.vehicle_id.id),
             ('state', 'in', ['scheduled', 'confirmed', 'in_progress']),
             ('appointment_date', '>=', self.appointment_date),
-            ('appointment_date', '<', self.appointment_date + fields.Datetime.to_datetime('1970-01-01 02:00:00'))
+            ('appointment_date', '<', self.appointment_date + timedelta(hours=self.estimated_duration or 2.0))
         ])
 
         if conflicting_appointments:
@@ -134,7 +135,7 @@ class VehicleAppointmentWizard(models.TransientModel):
             "• Durée: %.1f heures"
         ) % (
             appointment.name,
-            self.appointment_date.strftime('%d/%m/%Y %H:%M'),
+            fields.Datetime.context_timestamp(self, self.appointment_date).strftime('%d/%m/%Y %H:%M'),
             dict(self._fields['service_type'].selection)[self.service_type],
             self.estimated_duration
         )
@@ -145,7 +146,10 @@ class VehicleAppointmentWizard(models.TransientModel):
         self.vehicle_id.message_post(body=message)
         appointment.message_post(body=_("Rendez-vous créé via l'assistant"))
 
-        # Notification de succès
+        return self._after_appointment_created(appointment)
+
+    def _after_appointment_created(self, appointment):
+        """Action renvoyée après la création (point d'extension)"""
         return {
             'type': 'ir.actions.client',
             'tag': 'display_notification',
@@ -155,5 +159,6 @@ class VehicleAppointmentWizard(models.TransientModel):
                     appointment.name, self.vehicle_id.display_name
                 ),
                 'type': 'success',
+                'next': {'type': 'ir.actions.act_window_close'},
             }
         }

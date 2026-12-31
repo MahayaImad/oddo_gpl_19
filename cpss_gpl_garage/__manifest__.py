@@ -86,6 +86,7 @@
         'views/gpl_garage_menus.xml',
 
         'wizard/vehicle_appointment_wizard_views.xml',
+        'wizard/appointment_change_wizards_views.xml',
         'wizard/notification_test_wizard_views.xml',
 
     ],

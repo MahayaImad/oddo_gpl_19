@@ -98,14 +98,6 @@ class GplReservoirFabriquant(models.Model):
                 if len(record.code) < 2:
                     raise ValidationError(_("Le code fabricant doit contenir au moins 2 caractères."))
 
-    @api.constrains('certification_date', 'certification_expiry')
-    def _check_certification_dates(self):
-        """Vérifie la cohérence des dates de certification"""
-        for record in self:
-            if record.certification_date and record.certification_expiry:
-                if record.certification_date >= record.certification_expiry:
-                    raise ValidationError(_("La date d'expiration doit être postérieure à la date de certification."))
-
     @api.depends('product_ids', 'product_ids.is_gpl_reservoir')
     def _compute_counts(self):
         """Calcule le nombre de réservoirs et produits par fabricant"""
@@ -213,7 +205,6 @@ class GplReservoirFabriquant(models.Model):
                 'name': fabricant.name,
                 'reservoir_count': fabricant.reservoir_count,
                 'country': fabricant.country_id.name if fabricant.country_id else '',
-                'certification_expiry': fabricant.certification_expiry
             }
 
         return stats

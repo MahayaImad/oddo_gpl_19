@@ -47,46 +47,36 @@ class VehicleAppointmentWizardOverride(models.TransientModel):
             wizard.show_reservoir_fields = wizard.service_type in ['installation', 'testing']
             wizard.show_repair_fields = wizard.service_type in ['repair']
 
-    def _update_existing_vehicle(self):
-        """Surcharge pour créer l'opération si demandé"""
-        # Appeler la méthode parente
-        result = super()._update_existing_vehicle()
+    def _after_appointment_created(self, appointment):
+        """Prépare l'opération et la lie au rendez-vous, si demandé"""
+        result = super()._after_appointment_created(appointment)
+        if not self.create_operation_immediately:
+            return result
 
-        # Créer l'opération immédiatement si demandé
-        if self.create_operation_immediately and self.vehicle_id:
-            try:
-                # Mettre à jour les informations supplémentaires
-                self.vehicle_id.write({
-                    'notes': (self.vehicle_id.notes or '') + '\n' + (self.notes or ''),
-                    'estimated_cost': self.estimated_cost,
+        try:
+            with self.env.cr.savepoint():
+                action = self._create_operation_from_appointment()
+                # Sans ce lien, démarrer le rendez-vous créerait une 2e opération
+                appointment.write({
+                    'operation_type': action['res_model'],
+                    'operation_id': action['res_id'],
                 })
-
-                # Créer l'opération
-                operation_result = self._create_operation_from_appointment()
-
-                if operation_result:
-                    return operation_result
-
-            except Exception as e:
-                # En cas d'erreur, continuer avec le résultat normal
-                # et afficher un message d'information
-                return {
-                    'type': 'ir.actions.client',
-                    'tag': 'display_notification',
-                    'params': {
-                        'title': _('Rendez-vous créé'),
-                        'message': _(
-                            'Le rendez-vous a été créé, mais l\'opération n\'a pas pu être générée automatiquement. Vous pouvez la créer manuellement.'),
-                        'type': 'warning',
-                    }
-                }
-
-        return result
+            return action
+        except UserError as error:
+            # Le rendez-vous reste valable : on explique pourquoi l'opération manque
+            result['params'].update({
+                'message': _("Le rendez-vous %(name)s est créé, mais pas l'opération : %(error)s",
+                             name=appointment.name, error=error),
+                'type': 'warning',
+                'sticky': True,
+            })
+            return result
 
     def _create_operation_from_appointment(self):
         """Crée l'opération correspondante au rendez-vous"""
-        if not self.vehicle_id:
-            return False
+        notes = [self.notes, self.required_parts]
+        if self.estimated_cost:
+            notes.append(_("Coût estimé : %.2f DA", self.estimated_cost))
 
         # Préparer les données communes
         common_data = {
@@ -95,7 +85,7 @@ class VehicleAppointmentWizardOverride(models.TransientModel):
             'date_start': self.appointment_date,
             'date_planned': self.appointment_date,
             'technician_ids': [(6, 0, self.technician_ids.ids)],
-            'notes': f"{self.notes or ''}\n{self.required_parts or ''}".strip(),
+            'notes': "\n".join(filter(None, notes)),
         }
 
         if self.service_type == 'installation':
@@ -106,8 +96,7 @@ class VehicleAppointmentWizardOverride(models.TransientModel):
             return self._create_inspection_from_appointment(common_data)
         elif self.service_type == 'testing':
             return self._create_testing_from_appointment(common_data)
-
-        return False
+        raise UserError(_("Type de service '%s' non supporté.", self.service_type))
 
     def _create_installation_from_appointment(self, common_data):
         """Crée une installation depuis le rendez-vous"""
@@ -132,7 +121,6 @@ class VehicleAppointmentWizardOverride(models.TransientModel):
             'repair_type': 'repair',
             'priority': self.priority,
             'symptoms': self.notes or '',
-            'date_scheduled': common_data['date_planned'],
             'state': 'draft',
         })
 
@@ -174,7 +162,7 @@ class VehicleAppointmentWizardOverride(models.TransientModel):
         testing = self.env['gpl.reservoir.testing'].create({
             **common_data,
             'reservoir_lot_id': self.vehicle_id.reservoir_lot_id.id,
-            'test_type': 'hydraulic',
+            'test_type': 'periodic',
             'state': 'draft',
         })
 

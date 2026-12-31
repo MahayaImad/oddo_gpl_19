@@ -126,11 +126,6 @@
                                             </div>
                                         </div>
                                     </div>
-                                    <div class="o_kanban_record_bottom" t-if="record.certification_expiry.value">
-                                        <div class="oe_kanban_bottom_left">
-                                            <small>Cert. expire: <t t-esc="record.certification_expiry.value"/></small>
-                                        </div>
-                                    </div>
                                 </div>
                             </div>
                         </t>

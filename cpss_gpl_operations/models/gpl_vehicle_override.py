@@ -115,7 +115,7 @@ class GplVehicleOverride(models.Model):
         }
 
     def action_start_service(self):
-        """Surcharge pour créer automatiquement le document d'opération correspondant"""
+        """Vérifie le rendez-vous avant de démarrer le service"""
         self.ensure_one()
 
         # Vérifier qu'un service est planifié
@@ -125,140 +125,9 @@ class GplVehicleOverride(models.Model):
         if not self.appointment_date:
             raise UserError(_("Aucun rendez-vous programmé pour ce véhicule."))
 
-        # Appeler d'abord la méthode parente pour mettre à jour le statut
-        result = super().action_start_service()
-
-        # Créer le document d'opération correspondant
-        operation_result = self._create_operation_document()
-
-        # Retourner l'action pour ouvrir le document créé
-        if operation_result:
-            return operation_result
-
-        return result
-
-    def _create_operation_document(self):
-        """Crée le document d'opération selon le type de service"""
-        service_type = self.next_service_type
-
-        # Données communes à tous les services
-        common_data = self._prepare_common_service_data()
-
-        if service_type == 'installation':
-            return self._create_installation_document(common_data)
-        elif service_type == 'repair':
-            return self._create_repair_document(common_data)
-        elif service_type == 'inspection':
-            return self._create_inspection_document(common_data)
-        elif service_type == 'testing':
-            return self._create_testing_document(common_data)
-        else:
-            raise UserError(_("Type de service '%s' non supporté.") % service_type)
-
-    def _prepare_common_service_data(self):
-        """Prépare les données communes à tous les services"""
-        return {
-            'vehicle_id': self.id,
-            'client_id': self.client_id.id,
-            'date_start': self.appointment_date or fields.Datetime.now(),
-            'date_planned': self.appointment_date,
-            'technician_ids': [(6, 0, self.assigned_technician_ids.ids)] if self.assigned_technician_ids else [],
-            'notes': self.notes or '',
-        }
-
-    def _create_installation_document(self, common_data):
-        """Crée un document d'installation GPL - VERSION CORRIGÉE"""
-        installation_vals = {
-            **common_data,
-            'state': 'planned',  # Commencer en planifié
-        }
-
-        installation = self.env['gpl.service.installation'].create(installation_vals)
-
-        installation.action_start()  # Ceci va créer la vente automatiquement
-
-
-        return {
-            'type': 'ir.actions.act_window',
-            'name': _('Installation GPL - %s') % self.license_plate,
-            'res_model': 'gpl.service.installation',
-            'res_id': installation.id,
-            'view_mode': 'form',
-            'target': 'current',
-            'context': {
-                'default_vehicle_id': self.id,
-            }
-        }
-
-    def _create_repair_document(self, common_data):
-        """Crée un document de réparation GPL - VERSION CORRIGÉE"""
-        repair_vals = {
-            **common_data,
-            'repair_type': 'repair',  # Type par défaut
-            'priority': '0',  # Priorité normale
-            'state': 'draft',
-            'symptoms': self.notes or '',
-            'date_planned': common_data['date_planned'],
-        }
-
-        repair = self.env['gpl.repair.order'].create(repair_vals)
-
-        repair.action_start_repair()  # Ceci va créer la vente automatiquement
-
-        return {
-            'type': 'ir.actions.act_window',
-            'name': _('Réparation GPL - %s') % self.license_plate,
-            'res_model': 'gpl.repair.order',
-            'res_id': repair.id,
-            'view_mode': 'form',
-            'target': 'current',
-            'context': {
-                'default_vehicle_id': self.id,
-            }
-        }
-
-
-    def _create_inspection_document(self, common_data):
-        """Crée un document d'inspection GPL"""
-        inspection_vals = {
-            **common_data,
-            'inspection_type': 'periodic',  # Type par défaut
-            'state': 'draft',
-        }
-
-        inspection = self.env['gpl.inspection'].create(inspection_vals)
-
-        return {
-            'type': 'ir.actions.act_window',
-            'name': _('Contrôle Technique - %s') % self.license_plate,
-            'res_model': 'gpl.inspection',
-            'res_id': inspection.id,
-            'view_mode': 'form',
-            'target': 'current',
-        }
-
-    def _create_testing_document(self, common_data):
-        """Crée un document de test de réservoir"""
-        if not self.reservoir_lot_id:
-            raise UserError(_("Aucun réservoir associé à ce véhicule pour effectuer le test."))
-
-        testing_vals = {
-            **common_data,
-            'reservoir_lot_id': self.reservoir_lot_id.id,
-            'test_type': 'periodic',  # Type par défaut
-            'state': 'draft',
-        }
-
-        testing = self.env['gpl.reservoir.testing'].create(testing_vals)
-
-        return {
-            'type': 'ir.actions.act_window',
-            'name': _('Réépreuve Réservoir - %s') % self.license_plate,
-            'res_model': 'gpl.reservoir.testing',
-            'res_id': testing.id,
-            'view_mode': 'form',
-            'target': 'current',
-        }
+        # Le rendez-vous crée lui-même le document d'opération et le lie :
+        # en créer un second ici ferait un doublon.
+        return super().action_start_service()
 
     # === MÉTHODES UTILITAIRES ===
 
