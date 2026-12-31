@@ -131,22 +131,6 @@ class GplRepairOrder(models.Model):
     # Notes
     notes = fields.Text(string='Notes')
 
-    sale_order_id = fields.Many2one(
-        'sale.order',
-        string='Commande de vente',
-        readonly=True,
-        help="Commande générée automatiquement"
-    )
-
-    auto_workflow_state = fields.Selection([
-        ('draft', 'Brouillon'),
-        ('sale_created', 'Commande créée'),
-        ('sale_confirmed', 'Commande confirmée'),
-        ('delivered', 'Livré'),
-        ('invoiced', 'Facturé'),
-        ('done', 'Terminé'),
-    ], string='État Workflow', default='draft', readonly=True)
-
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
@@ -189,21 +173,6 @@ class GplRepairOrder(models.Model):
                 self.vehicle_id.status_id = repair_status
             # Note: appointment_date and next_service_type are now computed from gpl.appointment
 
-    def _ensure_sale_order_created(self):
-        """S'assure qu'une commande de vente existe"""
-        if self.sale_order_id:
-            return
-
-        if not self._get_order_lines():
-            return
-
-        try:
-            self._create_automatic_sale_order()
-        except Exception as e:
-            import logging
-            _logger = logging.getLogger(__name__)
-            _logger.error(f"Erreur création commande pour {self.name}: {str(e)}")
-
     def _get_partner(self):
         """Retourne le client de la réparation"""
         return self.client_id
@@ -223,21 +192,6 @@ class GplRepairOrder(models.Model):
             'date_end': fields.Datetime.now()
         })
 
-        if self._is_simplified_mode():
-            self._ensure_sale_order_created()
-
-        # Finaliser l'automatisation
-        if self.state == 'done':
-            if self.sale_order_id:
-                try:
-                    self._finalize_automatic_workflow()
-                except Exception as e:
-                    import logging
-                    _logger = logging.getLogger(__name__)
-                    _logger.warning(f"Erreur finalisation workflow {self.name}: {str(e)}")
-
-            self.auto_workflow_state = 'done'
-
         # Mettre à jour le statut du véhicule
         if self.vehicle_id:
             ready_status = self.env.ref('cpss_gpl_garage.vehicle_status_termine', raise_if_not_found=False)
@@ -246,24 +200,11 @@ class GplRepairOrder(models.Model):
 
         self._update_vehicle_reservoir_links()
 
-    def _finalize_automatic_workflow(self):
-        """Finalise le workflow si possible"""
-        if not self.sale_order_id:
-            return
-
-        so = self.sale_order_id
-
-        # Vérifier si livré
-        outgoing_pickings = so.picking_ids.filtered(lambda p: p.picking_type_code == 'outgoing')
-        if outgoing_pickings and all(p.state == 'done' for p in outgoing_pickings):
-            if self.auto_workflow_state not in ['delivered', 'invoiced', 'done']:
-                self.auto_workflow_state = 'delivered'
-
-        # Vérifier si facturé
-        posted_invoices = so.invoice_ids.filtered(lambda i: i.state == 'posted')
-        if posted_invoices:
-            if self.auto_workflow_state != 'done':
-                self.auto_workflow_state = 'invoiced'
+        # Mode simplifié : commande, livraison et facture s'enchaînent ici.
+        # Mode pas à pas : l'utilisateur les lance avec les boutons.
+        if self._is_simplified_mode():
+            return self._run_automatic_workflow()
+        return True
 
     def _update_vehicle_reservoir_links(self):
         """Met à jour les liens entre véhicule et réservoirs"""
@@ -329,6 +270,7 @@ class GplRepairOrder(models.Model):
         self.ensure_one()
         if self.state == 'done':
             raise UserError(_("Un ordre terminé ne peut pas être annulé."))
+        self._check_can_cancel_operation()
         self.state = 'cancel'
 
 

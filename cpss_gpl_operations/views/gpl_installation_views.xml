@@ -38,6 +38,22 @@
                             invisible="state not in ['draft', 'planned']"/>
                     <button name="action_done" string="Terminer" type="object"
                             class="btn-success" invisible="state not in ['in_progress']"/>
+                    <!-- Mode pas à pas : une seule étape proposée à la fois -->
+                    <button name="action_gpl_create_order" string="Créer la commande" type="object"
+                            class="btn-primary" invisible="gpl_next_step != 'create'"
+                            groups="sales_team.group_sale_salesman"/>
+                    <button name="action_gpl_confirm_order" string="Confirmer la commande" type="object"
+                            class="btn-primary" invisible="gpl_next_step != 'confirm'"
+                            groups="sales_team.group_sale_salesman"/>
+                    <button name="action_gpl_deliver" string="Livrer" type="object"
+                            class="btn-primary" invisible="gpl_next_step != 'deliver'"
+                            groups="stock.group_stock_user"/>
+                    <button name="action_gpl_invoice" string="Facturer" type="object"
+                            class="btn-primary" invisible="gpl_next_step != 'invoice'"
+                            groups="sales_team.group_sale_salesman,account.group_account_invoice"/>
+                    <button name="action_gpl_open_invoice" string="Valider la facture" type="object"
+                            class="btn-primary" invisible="gpl_next_step != 'post'"
+                            groups="account.group_account_invoice"/>
                     <button name="action_cancel" string="Annuler" type="object"
                             invisible="state not in ['draft', 'planned', 'in_progress']"/>
                     <field name="state" widget="statusbar" statusbar_visible="draft,planned,in_progress,done"/>
@@ -71,12 +87,12 @@
 
                     <notebook>
                         <page string="Produits utilisés">
-                            <field name="installation_line_ids">
+                            <field name="installation_line_ids" readonly="gpl_lines_locked">
                                 <list editable="bottom">
                                     <field name="product_id" options="{'no_create': True}"/>
                                     <field name="product_tracking" invisible="1" column_invisible="True"/>
                                     <field name="product_is_gpl_kit" invisible="1" column_invisible="True"/>
-                                    <field name="lot_id_domain" invisible="1"/>
+                                    <field name="lot_id_domain" column_invisible="True"/>
                                     <field name="lot_id"
                                            options="{'no_create': True}"
                                            domain="lot_id_domain"

@@ -1,13 +1,20 @@
 from odoo import models, fields, api, _
 from odoo.exceptions import UserError
-from odoo.tools import str2bool
+from odoo.tools import float_compare, str2bool
 import logging
+
+import psycopg2
 
 _logger = logging.getLogger(__name__)
 
 
 class GplAutoDocumentMixin(models.AbstractModel):
-    """Mixin pour l'automatisation des documents en mode simplifié"""
+    """Commande, livraison et facture d'une opération GPL.
+
+    Les étapes sont les mêmes dans les deux modes :
+    - mode simplifié : elles s'enchaînent toutes seules à la fin de l'opération ;
+    - mode pas à pas : l'utilisateur les lance une par une avec les boutons.
+    """
     _name = 'gpl.auto.document.mixin'
     _description = 'Automatisation documents GPL'
 
@@ -16,10 +23,13 @@ class GplAutoDocumentMixin(models.AbstractModel):
         'sale.order',
         string='Commande de vente',
         readonly=True,
-        help="Commande générée automatiquement"
+        copy=False,
+        help="Commande générée depuis cette opération"
     )
 
     # === ÉTAT GLOBAL ===
+    # Calculé d'après les vrais documents, pour ne jamais annoncer une étape
+    # qui n'a pas eu lieu.
     auto_workflow_state = fields.Selection([
         ('draft', 'Brouillon'),
         ('sale_created', 'Commande créée'),
@@ -27,7 +37,21 @@ class GplAutoDocumentMixin(models.AbstractModel):
         ('delivered', 'Livré'),
         ('invoiced', 'Facturé'),
         ('done', 'Terminé'),
-    ], string='État Workflow', default='draft', readonly=True)
+    ], string='État Workflow', compute='_compute_gpl_workflow')
+
+    gpl_next_step = fields.Selection([
+        ('create', 'Créer la commande'),
+        ('confirm', 'Confirmer la commande'),
+        ('deliver', 'Livrer'),
+        ('invoice', 'Facturer'),
+        ('post', 'Valider la facture'),
+    ], string='Prochaine étape', compute='_compute_gpl_workflow')
+
+    gpl_lines_locked = fields.Boolean(
+        string='Lignes verrouillées',
+        compute='_compute_gpl_workflow',
+        help="En mode pas à pas, les lignes ne changent plus une fois la commande créée"
+    )
 
     def _is_simplified_mode(self):
         """Vérifie si le mode simplifié est activé (défaut : True).
@@ -42,47 +66,299 @@ class GplAutoDocumentMixin(models.AbstractModel):
             'cpss_gpl.simplified_mode', True)
         return str2bool(value, True)
 
-    def _create_automatic_sale_order(self):
-        """Crée automatiquement la commande de vente"""
-        if self.sale_order_id or not self._get_order_lines():
-            return
+    # === SUIVI DES ÉTAPES ===
+    def _get_active_sale_order(self):
+        """Commande de l'opération, sauf si elle a été annulée.
 
-        # Préparation des données
-        partner = self._get_partner()
-        warehouse = self._get_warehouse()
-        pricelist = self._get_pricelist()
+        En sudo : un technicien sans droits de vente doit pouvoir voir l'état.
+        """
+        self.ensure_one()
+        order = self.sudo().sale_order_id
+        return order if order.state != 'cancel' else order.browse()
 
-        # Création de la commande
-        sale_vals = {
-            'partner_id': partner.id,
-            'warehouse_id': warehouse.id,
-            'pricelist_id': pricelist.id,
-            'origin': self.name,
-            'state': 'draft',
-            'order_line': self._prepare_sale_order_lines(),
+    def _get_pending_pickings(self, order):
+        return order.picking_ids.filtered(
+            lambda p: p.picking_type_code == 'outgoing' and p.state not in ('done', 'cancel')
+        )
+
+    def _get_order_invoices(self, order):
+        return order.invoice_ids.filtered(
+            lambda m: m.move_type == 'out_invoice' and m.state != 'cancel'
+        )
+
+    def _get_pending_step(self):
+        """Première étape qui reste à faire, ou False"""
+        self.ensure_one()
+        order = self._get_active_sale_order()
+        if not order:
+            return 'create' if self._get_order_lines() else False
+        if order.state in ('draft', 'sent'):
+            return 'confirm'
+        if self._get_pending_pickings(order):
+            return 'deliver'
+        invoices = self._get_order_invoices(order)
+        if any(m.state == 'draft' for m in invoices):
+            return 'post'
+        if not invoices or order.invoice_status == 'to invoice':
+            return 'invoice'
+        return False
+
+    @api.depends('state', 'sale_order_id')
+    def _compute_gpl_workflow(self):
+        simplified = self._is_simplified_mode()
+        # En mode simplifié, les boutons ne servent qu'à reprendre une
+        # opération terminée dont une étape automatique a échoué.
+        visible_states = ('done',) if simplified else ('in_progress', 'done')
+        for record in self:
+            step = record._get_pending_step()
+            order = record._get_active_sale_order()
+            record.gpl_next_step = step if record.state in visible_states else False
+            record.gpl_lines_locked = bool(order) and not simplified
+            if not step and record.state == 'done':
+                record.auto_workflow_state = 'done'
+            elif not order:
+                record.auto_workflow_state = 'draft'
+            else:
+                record.auto_workflow_state = {
+                    'confirm': 'sale_created',
+                    'deliver': 'sale_confirmed',
+                    'invoice': 'delivered' if order.picking_ids else 'sale_confirmed',
+                    'post': 'delivered' if order.picking_ids else 'sale_confirmed',
+                }.get(step, 'invoiced')
+
+    def _refresh_gpl_workflow(self):
+        self.invalidate_recordset(['auto_workflow_state', 'gpl_next_step', 'gpl_lines_locked'])
+
+    # === BOUTONS DU MODE PAS À PAS ===
+    def _check_gpl_step(self, step):
+        """Refuse un clic sur une étape déjà faite (page non rafraîchie)"""
+        self.ensure_one()
+        if self.state not in ('in_progress', 'done'):
+            raise UserError(_("Démarrez d'abord l'opération."))
+        if step == 'create' and not self._get_order_lines():
+            raise UserError(_("Ajoutez au moins un produit ou un service avant de créer la commande."))
+        if self._get_pending_step() != step:
+            raise UserError(_("Cette étape n'est plus à faire. Rechargez la page pour voir la suivante."))
+
+    def action_gpl_create_order(self):
+        self._check_gpl_step('create')
+        self._gpl_create_order()
+        return True
+
+    def action_gpl_confirm_order(self):
+        self._check_gpl_step('confirm')
+        self._gpl_confirm_order()
+        return True
+
+    def action_gpl_deliver(self):
+        self._check_gpl_step('deliver')
+        # button_validate() peut renvoyer un assistant (reliquat, SMS...)
+        result = self._gpl_deliver()
+        return result if isinstance(result, dict) else True
+
+    def action_gpl_invoice(self):
+        """Prépare la facture en brouillon et l'ouvre pour vérification"""
+        self._check_gpl_step('invoice')
+        invoice = self._gpl_create_invoice()
+        return self._get_invoice_action(invoice)
+
+    def action_gpl_open_invoice(self):
+        self._check_gpl_step('post')
+        invoices = self._get_order_invoices(self._get_active_sale_order())
+        return self._get_invoice_action(invoices.filtered(lambda m: m.state == 'draft')[:1])
+
+    def _get_invoice_action(self, invoice):
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _("Facture client"),
+            'res_model': 'account.move',
+            'res_id': invoice.id,
+            'view_mode': 'form',
+            'views': [(False, 'form')],
+            'target': 'current',
         }
 
-        sale_order = self.env['sale.order'].create(sale_vals)
-        self.sale_order_id = sale_order.id
-        self.auto_workflow_state = 'sale_created'
+    # === MODE SIMPLIFIÉ ===
+    def _run_automatic_workflow(self):
+        """Enchaîne toutes les étapes restantes.
 
-        # Confirmation automatique
-        sale_order.action_confirm()
-        self.auto_workflow_state = 'sale_confirmed'
+        Chaque étape est isolée : un échec annule seulement cette étape, il est
+        noté dans l'historique et affiché, et l'opération reste terminée.
+        Renvoie une action de notification en cas d'échec, sinon False.
+        """
+        self.ensure_one()
+        errors = []
 
-        # Traitement des livraisons en arrière-plan (ne pas attendre)
-        self.env.cr.commit()  # Commit pour sauvegarder l'état
+        def attempt(label, method):
+            try:
+                with self.env.cr.savepoint():
+                    method()
+                return True
+            except psycopg2.OperationalError:
+                raise  # conflit d'accès concurrent : Odoo relance la requête
+            except Exception as error:
+                _logger.warning("%s : échec de l'étape « %s »", self.name, label, exc_info=True)
+                errors.append(_("%(step)s : %(error)s", step=label, error=error))
+                return False
 
-        # Programmer les traitements automatiques
-        self._schedule_automatic_processing()
+        if self._get_pending_step() == 'create' and not attempt(_("Commande"), self._gpl_create_order):
+            return self._notify_workflow_errors(errors)
+        if self._get_pending_step() == 'confirm' and not attempt(_("Confirmation"), self._gpl_confirm_order):
+            return self._notify_workflow_errors(errors)
 
-    def _schedule_automatic_processing(self):
-        """Programme les traitements automatiques"""
-        # Traiter immédiatement les livraisons
-        self._process_automatic_delivery()
+        order = self._get_active_sale_order()
+        if not order:
+            return False
+        if self._get_pending_pickings(order):
+            attempt(_("Livraison"), self._gpl_auto_deliver)
+        if not self._get_order_invoices(order):
+            attempt(_("Facture"), lambda: self._gpl_create_invoice().action_post())
+        return self._notify_workflow_errors(errors)
 
-        # Créer la facture (basée sur la commande de vente, pas sur les livraisons)
-        self._process_automatic_invoice()
+    def _notify_workflow_errors(self, errors):
+        self._refresh_gpl_workflow()
+        if not errors:
+            return False
+        details = "\n".join(errors)
+        self.message_post(body=_("Traitement automatique incomplet. %s", details))
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': _("Opération terminée, mais traitement automatique incomplet"),
+                'message': _("%s\nCorrigez le problème, puis utilisez le bouton de l'étape restante.", details),
+                'type': 'warning',
+                'sticky': True,
+                'next': {'type': 'ir.actions.act_window_close'},
+            },
+        }
+
+    def _gpl_auto_deliver(self):
+        self._gpl_deliver(automatic=True)
+        pending = self._get_pending_pickings(self._get_active_sale_order())
+        if pending:
+            raise UserError(_("Le bon %s n'a pas pu être validé.", ', '.join(pending.mapped('name'))))
+
+    # === ÉTAPES ===
+    def _gpl_create_order(self):
+        """Crée le devis à partir des lignes de l'opération"""
+        self.ensure_one()
+        partner = self._get_partner()
+        if not partner:
+            raise UserError(_("Le véhicule n'a pas de client : renseignez-le avant de créer la commande."))
+        self.sale_order_id = self.env['sale.order'].create({
+            'partner_id': partner.id,
+            'warehouse_id': self._get_warehouse().id,
+            'pricelist_id': self._get_pricelist().id,
+            'origin': self.name,
+            'order_line': self._prepare_sale_order_lines(),
+        })
+        self._refresh_gpl_workflow()
+
+    def _gpl_confirm_order(self):
+        self.sale_order_id.action_confirm()
+        self._refresh_gpl_workflow()
+
+    def _gpl_create_invoice(self):
+        """Crée la facture en brouillon depuis la commande"""
+        invoice = self.sale_order_id._create_invoices()
+        self._refresh_gpl_workflow()
+        return invoice
+
+    def _gpl_deliver(self, automatic=False):
+        """Livre les produits avec les lots choisis sur l'opération.
+
+        Mode pas à pas : un produit absent du stock bloque avec un message.
+        Mode simplifié : la livraison est forcée, comme depuis toujours.
+        """
+        result = True
+        for picking in self._get_pending_pickings(self.sale_order_id):
+            if picking.state == 'draft':
+                picking.action_confirm()
+            # Un bon « prêt » peut n'être réservé qu'en partie : on complète
+            if any(move.state != 'assigned' for move in picking.move_ids):
+                picking.action_assign()
+            self._gpl_fill_picking(picking, force=automatic)
+            if automatic and not picking.company_id.has_received_warning_stock_sms:
+                # Tant que la société n'a pas répondu à l'avertissement de
+                # stock_sms, button_validate() ouvre un assistant au lieu de
+                # valider : personne ne peut y répondre ici.
+                picking = picking.with_context(skip_sms=True)
+            result = picking.button_validate()
+            if isinstance(result, dict):
+                break
+        self._refresh_gpl_workflow()
+        return result
+
+    def _gpl_fill_picking(self, picking, force):
+        """Affecte les lots de l'opération au bon, puis contrôle les quantités"""
+        delivered = self.sale_order_id.picking_ids.move_line_ids.filtered(
+            lambda l: l.state == 'done').lot_id
+        # [lot, quantité] : le lot d'un kit est celui du réservoir qu'il contient,
+        # on compare donc toujours le produit du lot à celui du mouvement.
+        available = [
+            [line.lot_id, line.quantity] for line in self._get_order_lines()
+            if line.lot_id and not (line.lot_id in delivered and line.lot_id.product_id.tracking == 'serial')
+        ]
+        missing = []
+        for move in picking.move_ids.filtered(lambda m: m.state not in ('done', 'cancel')):
+            rounding = move.product_uom.rounding
+            remaining = move.product_uom_qty
+            chosen = []
+            for entry in available:
+                lot, quantity = entry
+                if lot.product_id != move.product_id or quantity <= 0 or remaining <= 0:
+                    continue
+                taken = min(quantity, remaining)
+                if move.product_id.tracking == 'lot':
+                    taken = remaining  # un même lot couvre toute la quantité du kit
+                entry[1] -= taken
+                remaining -= taken
+                chosen.append((lot, taken))
+
+            if chosen:
+                if remaining > 0:
+                    missing.append(_("%s : il manque un numéro de série", move.product_id.display_name))
+                    continue
+                move.move_line_ids.unlink()
+                for lot, quantity in chosen:
+                    quant = self.env['stock.quant'].search([
+                        ('lot_id', '=', lot.id),
+                        ('location_id', 'child_of', move.location_id.id),
+                        ('quantity', '>=', quantity),
+                    ], limit=1)
+                    if not quant and not force:
+                        missing.append(_("%(product)s : le n° %(lot)s n'est pas en stock",
+                                         product=move.product_id.display_name, lot=lot.name))
+                        continue
+                    self._gpl_add_move_line(move, picking, quantity, lot, quant.location_id)
+            elif float_compare(move.quantity, move.product_uom_qty, precision_rounding=rounding) < 0:
+                if force:
+                    self._gpl_add_move_line(move, picking, move.product_uom_qty - move.quantity)
+                else:
+                    missing.append(_("%(product)s : %(done)g en stock sur %(asked)g demandé(s)",
+                                     product=move.product_id.display_name,
+                                     done=move.quantity, asked=move.product_uom_qty))
+        if missing:
+            raise UserError(_("Livraison impossible :\n%s", "\n".join(missing)))
+
+    def _gpl_add_move_line(self, move, picking, quantity, lot=False, location=False):
+        self.env['stock.move.line'].create({
+            'move_id': move.id,
+            'picking_id': picking.id,
+            'product_id': move.product_id.id,
+            'product_uom_id': move.product_uom.id,
+            'location_id': (location or move.location_id).id,
+            'location_dest_id': move.location_dest_id.id,
+            'quantity': quantity,
+            'lot_id': lot.id if lot else False,
+        })
+
+    def _check_can_cancel_operation(self):
+        """Une opération ne s'annule pas en laissant sa commande active"""
+        order = self._get_active_sale_order()
+        if order:
+            raise UserError(_("Annulez d'abord la commande %s, puis l'opération.", order.name))
 
     def _prepare_sale_order_lines(self):
         """Prépare les lignes de la commande de vente"""
@@ -99,286 +375,7 @@ class GplAutoDocumentMixin(models.AbstractModel):
             lines.append((0, 0, line_vals))
         return lines
 
-    def _process_automatic_delivery(self):
-        """Traite automatiquement la livraison - Version Odoo 17"""
-        if not self.sale_order_id:
-            return
-
-        # Rechercher les pickings de livraison
-        pickings = self.sale_order_id.picking_ids.filtered(
-            lambda p: p.state not in ['done', 'cancel'] and p.picking_type_code == 'outgoing'
-        )
-
-        for picking in pickings:
-            try:
-                # Confirmer le picking
-                if picking.state == 'draft':
-                    picking.action_confirm()
-
-                # Vérifier la disponibilité
-                if picking.state == 'confirmed':
-                    picking.action_assign()
-
-                # Validation automatique
-                if picking.state == 'assigned':
-                    # Méthode 1 : Si les move_lines existent déjà
-                    self._validate_picking_with_move_lines(picking)
-
-                elif picking.state in ['confirmed', 'waiting']:
-                    # Méthode 2 : Pour produits non stockés ou services
-                    self._force_picking_validation(picking)
-
-                # Vérifier si la validation a réussi
-                if picking.state != 'done':
-                    _logger.warning(f"Picking {picking.name} n'a pas pu être validé automatiquement")
-
-            except Exception as e:
-                _logger.warning(f"Erreur lors de la validation du picking {picking.name}: {str(e)}")
-                continue
-
-        # Vérifier si tout est livré
-        delivered_pickings = self.sale_order_id.picking_ids.filtered(
-            lambda p: p.picking_type_code == 'outgoing'
-        )
-        if delivered_pickings and all(p.state == 'done' for p in delivered_pickings):
-            self.auto_workflow_state = 'delivered'
-
-    def _validate_picking_with_move_lines(self, picking):
-        """Valide un picking en assignant les lots aux move_lines"""
-        for move in picking.move_ids:
-            # Trouver le lot correspondant depuis les lignes originales
-            lot_to_assign = None
-            for line in self._get_order_lines():
-                # Cas 1: Le produit de la ligne correspond directement au move
-                if (line.product_id.id == move.product_id.id and
-                    hasattr(line, 'lot_id') and line.lot_id):
-                    lot_to_assign = line.lot_id
-                    break
-
-                # Cas 2: Le produit de la ligne est un kit GPL contenant le produit du move
-                if (hasattr(line.product_id, 'is_gpl_kit') and line.product_id.is_gpl_kit and
-                    hasattr(line, 'lot_id') and line.lot_id):
-
-                    # Vérifier si le produit du move est un composant de ce kit
-                    bom = self.env['mrp.bom'].search([
-                        '|',
-                        ('product_id', '=', line.product_id.id),
-                        ('product_tmpl_id', '=', line.product_id.product_tmpl_id.id),
-                        ('active', '=', True)
-                    ], limit=1)
-
-                    if bom:
-                        # Vérifier si move.product_id est dans les composants du kit
-                        matching_component = any(bom_line.product_id.id == move.product_id.id
-                                                for bom_line in bom.bom_line_ids)
-                        if matching_component:
-                            # IMPORTANT: Vérifier que le lot appartient au même produit que le move
-                            if line.lot_id.product_id.id == move.product_id.id:
-                                lot_to_assign = line.lot_id
-                                break
-
-            # Assigner aux move_lines existants
-            for move_line in move.move_line_ids:
-                try:
-                    vals_to_update = {}
-
-                    # Toujours remplir la quantité pour permettre la validation
-                    vals_to_update['quantity'] = move.product_uom_qty
-
-                    # Assigner le lot uniquement si trouvé et que le produit correspond
-                    if lot_to_assign and move_line.product_id.id == move.product_id.id:
-                        vals_to_update['lot_id'] = lot_to_assign.id
-
-                    if vals_to_update:
-                        move_line.write(vals_to_update)
-                except Exception as e:
-                    _logger.warning(f"Impossible de mettre à jour move_line {move_line.id}: {str(e)}")
-                    continue
-
-        # Valider le picking
-        self._validate_picking(picking)
-
-    def _validate_picking(self, picking):
-        """Valide le picking sans rester bloqué sur l'assistant SMS.
-
-        Tant que la société n'a pas répondu à l'avertissement de stock_sms,
-        button_validate() renvoie l'assistant « confirm.stock.sms » au lieu de
-        valider : personne ne peut y répondre dans un traitement automatique.
-        On saute alors l'assistant (et l'envoi du SMS, non encore approuvé).
-        """
-        if not picking.company_id.has_received_warning_stock_sms:
-            picking = picking.with_context(skip_sms=True)
-        return picking.button_validate()
-
-    def _force_picking_validation(self, picking):
-        """Force la validation d'un picking en créant les move_lines avec lots"""
-        for move in picking.move_ids:
-            if not move.move_line_ids:
-                # Trouver le lot correspondant
-                lot_to_assign = None
-                for line in self._get_order_lines():
-                    # Cas 1: Le produit de la ligne correspond directement au move
-                    if (line.product_id.id == move.product_id.id and
-                        hasattr(line, 'lot_id') and line.lot_id):
-                        lot_to_assign = line.lot_id
-                        break
-
-                    # Cas 2: Le produit de la ligne est un kit GPL contenant le produit du move
-                    if (hasattr(line.product_id, 'is_gpl_kit') and line.product_id.is_gpl_kit and
-                        hasattr(line, 'lot_id') and line.lot_id):
-
-                        # Vérifier si le produit du move est un composant de ce kit
-                        bom = self.env['mrp.bom'].search([
-                            '|',
-                            ('product_id', '=', line.product_id.id),
-                            ('product_tmpl_id', '=', line.product_id.product_tmpl_id.id),
-                            ('active', '=', True)
-                        ], limit=1)
-
-                        if bom:
-                            # Vérifier si move.product_id est dans les composants du kit
-                            matching = any(bom_line.product_id.id == move.product_id.id
-                                          for bom_line in bom.bom_line_ids)
-                            if matching:
-                                lot_to_assign = line.lot_id
-                                break
-
-                # Créer le move_line
-                move_line_vals = {
-                    'move_id': move.id,
-                    'product_id': move.product_id.id,
-                    'product_uom_id': move.product_uom.id,
-                    'location_id': move.location_id.id,
-                    'location_dest_id': move.location_dest_id.id,
-                    'picking_id': picking.id,
-                }
-
-                # Dans Odoo 17 Community Edition, le champ s'appelle 'quantity'
-                move_line_vals['quantity'] = move.product_uom_qty
-
-                # Ajouter le lot seulement si nécessaire
-                if lot_to_assign:
-                    move_line_vals['lot_id'] = lot_to_assign.id
-
-                self.env['stock.move.line'].create(move_line_vals)
-            else:
-                # Assigner aux move_lines existants
-                lot_to_assign = None
-                for line in self._get_order_lines():
-                    # Cas 1: Le produit de la ligne correspond directement au move
-                    if (line.product_id.id == move.product_id.id and
-                        hasattr(line, 'lot_id') and line.lot_id):
-                        lot_to_assign = line.lot_id
-                        break
-
-                    # Cas 2: Le produit de la ligne est un kit GPL contenant le produit du move
-                    if (hasattr(line.product_id, 'is_gpl_kit') and line.product_id.is_gpl_kit and
-                        hasattr(line, 'lot_id') and line.lot_id):
-                        # Vérifier si le produit du move est un composant de ce kit
-                        bom = self.env['mrp.bom'].search([
-                            '|',
-                            ('product_id', '=', line.product_id.id),
-                            ('product_tmpl_id', '=', line.product_id.product_tmpl_id.id),
-                            ('active', '=', True)
-                        ], limit=1)
-
-                        if bom:
-                            # Vérifier si move.product_id est dans les composants du kit
-                            if any(bom_line.product_id.id == move.product_id.id
-                                   for bom_line in bom.bom_line_ids):
-                                # IMPORTANT: Vérifier que le lot appartient au même produit que le move
-                                if line.lot_id.product_id.id == move.product_id.id:
-                                    lot_to_assign = line.lot_id
-                                    break
-
-                for move_line in move.move_line_ids:
-                    try:
-                        vals_to_update = {}
-
-                        # Toujours remplir la quantité pour permettre la validation
-                        vals_to_update['quantity'] = move.product_uom_qty
-
-                        # Assigner le lot uniquement si nécessaire
-                        if lot_to_assign and not move_line.lot_id:
-                            vals_to_update['lot_id'] = lot_to_assign.id
-
-                        if vals_to_update:
-                            move_line.write(vals_to_update)
-                    except Exception as e:
-                        _logger.warning(f"Impossible de mettre à jour move_line {move_line.id}: {str(e)}")
-                        continue
-
-
-        # Valider le picking
-        self._validate_picking(picking)
-
-    def _process_automatic_invoice(self):
-        """Traite automatiquement la facturation"""
-
-        if not self.sale_order_id:
-            return
-
-        try:
-            # En mode simplifié, facturer directement depuis la commande de vente
-            # Utiliser la méthode standard d'Odoo pour créer la facture
-            if self.sale_order_id.invoice_status in ['to invoice', 'no']:
-                # Méthode pour Odoo 17
-                if hasattr(self.sale_order_id, '_create_invoices'):
-                    invoice = self.sale_order_id._create_invoices()
-                elif hasattr(self.sale_order_id, 'action_invoice_create'):
-                    # Méthode pour versions antérieures
-                    invoice_ids = self.sale_order_id.action_invoice_create()
-                    invoice = self.env['account.move'].browse(invoice_ids) if invoice_ids else False
-                else:
-                    # Fallback : création manuelle
-                    return self._create_manual_invoice()
-
-                if invoice:
-                    # Comptabiliser automatiquement
-                    if hasattr(invoice, 'action_post'):
-                        invoice.action_post()
-                    elif hasattr(invoice, 'action_invoice_open'):
-                        invoice.action_invoice_open()
-
-                    self.auto_workflow_state = 'invoiced'
-                    return
-
-            # Fallback si la méthode standard ne fonctionne pas
-            self._create_manual_invoice()
-
-        except Exception as e:
-            # Log l'erreur et essayer la méthode manuelle
-            _logger.warning(f"Erreur lors de la création de la facture pour {self.sale_order_id.name}: {str(e)}")
-
-            # Essayer la création manuelle
-            self._create_manual_invoice()
-
-    def _create_manual_invoice(self):
-        """Création manuelle de la facture en cas d'échec de la méthode standard"""
-        try:
-            # Préparer les données de facture
-            invoice_vals = self.sale_order_id._prepare_invoice()
-
-            # Ajouter les lignes de facture
-            invoice_lines = []
-            for line in self.sale_order_id.order_line:
-                if line.product_uom_qty > 0:  # Seulement les lignes avec quantité
-                    line_vals = line._prepare_invoice_line()
-                    invoice_lines.append((0, 0, line_vals))
-
-            if invoice_lines:
-                invoice_vals['invoice_line_ids'] = invoice_lines
-                invoice = self.env['account.move'].create(invoice_vals)
-
-                # Comptabiliser automatiquement
-                if invoice.state == 'draft':
-                    invoice.action_post()
-
-                self.auto_workflow_state = 'invoiced'
-
-        except Exception as e:
-            _logger.error(f"Erreur critique lors de la création manuelle de la facture: {str(e)}")
-
+    # === À COMPLÉTER PAR LES MODÈLES ===
     def _get_partner(self):
         """Retourne le partenaire pour la commande"""
         # À implémenter dans les modèles héritiers

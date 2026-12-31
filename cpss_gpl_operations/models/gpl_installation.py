@@ -250,6 +250,7 @@ class GplServiceInstallation(models.Model):
         if self.state == 'done':
             raise UserError(_("Une installation terminée ne peut pas être annulée."))
 
+        self._check_can_cancel_operation()
         self.state = 'cancel'
 
     def action_set_to_draft(self):
@@ -285,21 +286,6 @@ class GplServiceInstallation(models.Model):
                 self.vehicle_id.status_id = in_progress_status
             # Note: appointment_date and next_service_type are now computed from gpl.appointment
 
-    def _ensure_sale_order_created(self):
-        """S'assure qu'une commande de vente existe - MÉTHODE SÉCURISÉE"""
-        if self.sale_order_id:
-            return
-
-        if not self._get_order_lines():
-            return
-
-        try:
-            self._create_automatic_sale_order()
-        except Exception as e:
-            import logging
-            _logger = logging.getLogger(__name__)
-            _logger.error(f"Erreur création commande pour {self.name}: {str(e)}")
-
     def action_done(self):
         """Termine l'installation"""
         self.ensure_one()
@@ -314,21 +300,6 @@ class GplServiceInstallation(models.Model):
             'date_end': fields.Datetime.now()
         })
 
-        if self._is_simplified_mode():
-            self._ensure_sale_order_created()
-
-        if self.state == 'done':
-            if self.sale_order_id:
-                try:
-                    self._finalize_automatic_workflow()
-                except Exception as e:
-                    import logging
-                    _logger = logging.getLogger(__name__)
-                    _logger.warning(f"Erreur finalisation workflow {self.name}: {str(e)}")
-
-            # Dans tous les cas, marquer le workflow comme terminé
-            self.auto_workflow_state = 'done'
-
         # Mettre à jour le véhicule
         if self.vehicle_id:
             completed_status = self.env.ref('cpss_gpl_garage.vehicle_status_termine', raise_if_not_found=False)
@@ -340,38 +311,11 @@ class GplServiceInstallation(models.Model):
 
         self._update_vehicle_reservoir_links()
 
-    def _finalize_automatic_workflow(self):
-        """Finalise le workflow si possible en validant automatiquement les pickings prêts"""
-        if not self.sale_order_id:
-            return
-
-        so = self.sale_order_id
-
-        # Chercher les pickings de livraison sortants
-        outgoing_pickings = so.picking_ids.filtered(lambda p: p.picking_type_code == 'outgoing')
-
-        if not outgoing_pickings:
-            return
-
-        # Vérifier s'il y a des pickings prêts (assigned) ou en attente mais non validés
-        pickings_to_validate = outgoing_pickings.filtered(
-            lambda p: p.state in ['assigned', 'confirmed', 'waiting'] and p.state != 'done'
-        )
-
-        # Si des pickings sont prêts mais non validés, les valider automatiquement
-        if pickings_to_validate:
-            self._process_automatic_delivery()
-
-        # Vérifier si tous les pickings sont livrés
-        if all(p.state == 'done' for p in outgoing_pickings):
-            if self.auto_workflow_state not in ['delivered', 'invoiced', 'done']:
-                self.auto_workflow_state = 'delivered'
-
-        # Vérifier si facturé
-        posted_invoices = so.invoice_ids.filtered(lambda i: i.state == 'posted')
-        if posted_invoices:
-            if self.auto_workflow_state != 'done':
-                self.auto_workflow_state = 'invoiced'
+        # Mode simplifié : commande, livraison et facture s'enchaînent ici.
+        # Mode pas à pas : l'utilisateur les lance avec les boutons.
+        if self._is_simplified_mode():
+            return self._run_automatic_workflow()
+        return True
 
 
 class GplInstallationLine(models.Model):
